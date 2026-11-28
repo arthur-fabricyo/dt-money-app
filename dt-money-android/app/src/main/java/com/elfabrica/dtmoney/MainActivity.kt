@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -47,6 +48,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: MoneyViewModel by viewModels()
@@ -76,7 +78,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (state.session == null) {
-                            SignIn(state, model::authenticate, model::useLocal)
+                            SignIn(state, model::authenticate, model::useLocal, model::authenticateGoogle)
                         } else {
                             key(state.session?.userId, state.baseUrl) {
                                 Dashboard(state, model, notificationAccess) {
@@ -111,6 +113,7 @@ private data class EditTarget(val transaction: Transaction? = null, val draft: P
 @Composable
 private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, openSettings: () -> Unit) {
     var inbox by rememberSaveable { mutableStateOf(false) }
+    var chartsOpen by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var target by remember { mutableStateOf<EditTarget?>(null) }
@@ -135,7 +138,41 @@ private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, o
         return
     }
     var refreshing by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
     LaunchedEffect(state.busy) { if (!state.busy) refreshing = false }
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = DtColors.Base) {
+                DtLogo(Modifier.padding(start = 24.dp, top = 28.dp, bottom = 24.dp).width(150.dp).height(32.dp))
+                NavigationDrawerItem(
+                    label = { Text("Transações") }, selected = !inbox && !chartsOpen,
+                    onClick = { inbox = false; chartsOpen = false; drawerScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Dashboard") }, selected = chartsOpen,
+                    onClick = { inbox = false; chartsOpen = true; drawerScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Capturas (${state.drafts.size + state.bankReviews.size})") }, selected = inbox,
+                    onClick = { inbox = true; chartsOpen = false; model.refreshDrafts(); drawerScope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Configurações") }, selected = false,
+                    onClick = {
+                        focusManager.clearFocus()
+                        drawerScope.launch { drawerState.close(); settingsOpen = true }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+        }
+    ) {
     PullToRefreshBox(
         isRefreshing = refreshing && state.busy,
         onRefresh = { if (active && !inbox) { refreshing = true; model.refresh() } },
@@ -143,22 +180,15 @@ private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, o
     ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
+        state = listState,
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            DashboardHeader(active, canEdit, onNew = { target = EditTarget() }, onSettings = {
+            DashboardHeader(active, canEdit, onNew = { target = EditTarget() }, onMenu = {
                 focusManager.clearFocus()
-                settingsOpen = true
+                drawerScope.launch { drawerState.open() }
             })
-        }
-        item {
-            SecondaryTabRow(selectedTabIndex = if (inbox) 1 else 0, modifier = inset,
-                containerColor = DtColors.Secondary, contentColor = DtColors.Green) {
-                Tab(selected = !inbox, onClick = { inbox = false }, text = { Text("Transações") })
-                Tab(selected = inbox, onClick = { inbox = true; model.refreshDrafts() },
-                    text = { Text("Capturas (${state.drafts.size + state.bankReviews.size})") })
-            }
         }
         if (inbox) {
             item { TextButton(onClick = model::refreshDrafts, modifier = inset, enabled = active) { Text("Atualizar capturas") } }
@@ -189,6 +219,19 @@ private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, o
                     }
                 }
             }
+        } else if (chartsOpen) {
+            val page = state.transactions
+            if (page != null) item { AccountSummary(page, state.filters) }
+            item {
+                Column(inset.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Dashboard", style = MaterialTheme.typography.titleLarge)
+                        DtButton(onClick = { showFilters = true }, enabled = active, outlined = true) { Text("Filtros") }
+                    }
+                    Text("Dados conforme os filtros selecionados", color = DtColors.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (page != null) DashboardCharts(page.dashboard)
+                }
+            }
         } else {
             val page = state.transactions
             if (page != null) item { AccountSummary(page, state.filters) }
@@ -211,10 +254,13 @@ private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, o
                         }, onDelete = { deleting = row })
                     }
                 }
-                if (page.page < page.totalPages) item(key = "load-more") {
+                if (page.page < page.totalPages) item(key = "load-more-${page.page}") {
                     val busy by rememberUpdatedState(state.busy)
                     LaunchedEffect(page.page, state.filters) {
-                        snapshotFlow { busy }.first { !it }
+                        val footerKey = "load-more-${page.page}"
+                        snapshotFlow {
+                            !busy && listState.layoutInfo.visibleItemsInfo.any { it.key == footerKey }
+                        }.first { it }
                         model.loadMore()
                     }
                     Box(inset.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -227,6 +273,7 @@ private fun Dashboard(state: AppState, model: MoneyViewModel, access: Boolean, o
                 }
             }
         }
+    }
     }
     }
     categorizing?.let { row ->

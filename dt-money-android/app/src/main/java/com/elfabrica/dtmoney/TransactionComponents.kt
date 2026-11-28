@@ -67,23 +67,15 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DashboardHeader(active: Boolean, canCreate: Boolean, onNew: () -> Unit, onSettings: () -> Unit) {
+internal fun DashboardHeader(active: Boolean, canCreate: Boolean, onNew: () -> Unit, onMenu: () -> Unit) {
     FlowRow(
         modifier = Modifier.fillMaxWidth().background(DtColors.Base).padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(Modifier.padding(end = 12.dp)) {
-            DtLogo(Modifier.width(130.dp).height(30.dp))
-            Row(
-                modifier = Modifier.clickable(role = Role.Button, onClick = onSettings)
-                    .heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DashboardGlyph(Glyph.Settings, DtColors.Green, Modifier.size(18.dp))
-                Text("Configurações", color = DtColors.Text, style = MaterialTheme.typography.bodyMedium)
-            }
+            DtLogo(Modifier.width(130.dp).height(48.dp)
+                .clickable(role = Role.Button, onClickLabel = "Abrir menu", onClick = onMenu))
         }
         DtButton(
             onClick = onNew,

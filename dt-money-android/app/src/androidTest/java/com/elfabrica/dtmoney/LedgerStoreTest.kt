@@ -14,6 +14,21 @@ class LedgerStoreTest {
     private val scope = "local"
     private val instant = Instant.parse("2026-10-23T12:00:00Z")
 
+    @Test fun copyProfilePreservesOriginalAndQueuesCategoriesBeforeTransactions() = withStore { store, _ ->
+        val ledger = store.ledger
+        val category = ledger.saveCategory(scope, null, CategoryDefinition("Transporte", "#4C8BDF", "Corridas"))
+        ledger.save(scope, TransactionInput("Corrida", 1234, category, 2), occurredAt = instant)
+        assertEquals(2, ledger.copyToNewScope(scope, "google-profile"))
+        assertEquals(-1234L, ledger.page(scope, Filters(), 1).balance)
+        val copied = ledger.page("google-profile", Filters(), 1)
+        assertEquals(-1234L, copied.balance)
+        assertEquals("Transporte", copied.items.single().category)
+        assertEquals(listOf("category", "transaction"), ledger.syncRequest("google-profile").mutations.map { it.entity })
+        assertEquals(0, ledger.copyToNewScope(scope, "google-profile"))
+        ledger.save("google-profile", TransactionInput("Outro", 100, 0, 2), occurredAt = instant)
+        assertThrows(IllegalStateException::class.java) { ledger.copyToNewScope(scope, "google-profile") }
+    }
+
     @Test fun offlineEditsAndOutboxPersistAcrossReopen() = withStore { store, reopen ->
         val ledger = store.ledger
         val category = ledger.saveCategory(scope, null, CategoryDefinition("Mercado", "#37BD90", "Compras"))

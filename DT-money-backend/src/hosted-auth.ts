@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import rateLimit from "@fastify/rate-limit";
+import { OAuth2Client, type TokenPayload } from "google-auth-library";
 
 const audience = "dt-money-sync";
 const issuer = "dt-money-api";
@@ -15,7 +16,8 @@ const credentials = z.object({
 });
 const registration = credentials.extend({ name: z.string().trim().min(1).max(100) });
 
-export async function registerHostedAuth(app: FastifyInstance, client: Client, secret: string) {
+type GoogleOptions = { googleClientId?: string; verifyGoogle?: (token: string) => Promise<TokenPayload | null> };
+export async function registerHostedAuth(app: FastifyInstance, client: Client, secret: string, options: GoogleOptions = {}) {
   await app.register(rateLimit, { global: false });
   const authOptions = {
     bodyLimit: 4096,
@@ -51,6 +53,7 @@ export async function registerHostedAuth(app: FastifyInstance, client: Client, s
     if (!parsed.success) return reply.code(422).send({ message: "Dados de cadastro inválidos." });
 
     const { email, password, name } = parsed.data;
+    if (email.endsWith("@identity.invalid")) return reply.code(422).send({ message: "Dados de cadastro inválidos." });
     const passwordHash = await hash(password, 10);
     // Random IDs prevent a restored database from reassigning an old device profile to a new account.
     const id = randomBytes(6).readUIntBE(0, 6) + 1;
@@ -78,6 +81,29 @@ export async function registerHostedAuth(app: FastifyInstance, client: Client, s
     if (!row || !valid) return reply.code(401).send({ message: "Credenciais inválidas." });
     return session(row);
   });
+
+  if (options.googleClientId) {
+    const google = new OAuth2Client(options.googleClientId);
+    const verify = options.verifyGoogle ?? (async (token: string) =>
+      (await google.verifyIdToken({ idToken: token, audience: options.googleClientId })).getPayload() ?? null);
+    app.post("/auth/google", { bodyLimit: 16384, config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
+      const parsed = z.object({ idToken: z.string().min(1).max(12000) }).safeParse(request.body);
+      if (!parsed.success) return reply.code(401).send({ message: "Credencial Google inválida." });
+      let identity: TokenPayload | null;
+      try { identity = await verify(parsed.data.idToken); } catch { identity = null; }
+      if (!identity?.sub || !identity.email || identity.email_verified !== true) {
+        return reply.code(401).send({ message: "Credencial Google inválida." });
+      }
+      // A subject-derived account is independent of mutable email and never links an existing account silently.
+      const key = `google-${createHash("sha256").update(identity.sub).digest("hex")}@identity.invalid`;
+      const id = randomBytes(6).readUIntBE(0, 6) + 1;
+      await client.execute({ sql: `INSERT INTO sync_users (id, email, name, password_hash) VALUES (?, ?, ?, ?)
+        ON CONFLICT(email) DO NOTHING`, args: [id, key, (identity.name || "Conta Google").slice(0, 100), "!google:" + randomBytes(32).toString("hex")] });
+      const row = (await client.execute({ sql: "SELECT id, email, name, password_hash FROM sync_users WHERE email = ?", args: [key] })).rows[0];
+      if (!row || !String(row.password_hash).startsWith("!google:")) return reply.code(409).send({ message: "Conta indisponível." });
+      return session(row);
+    });
+  }
 
   return async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<string | undefined> {
     const match = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? "");

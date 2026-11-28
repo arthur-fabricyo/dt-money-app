@@ -15,6 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun CategorySettings(state: AppState, model: MoneyViewModel) {
@@ -102,31 +105,31 @@ private fun categoryColor(value: String): Color = runCatching { Color(android.gr
 @Composable
 internal fun SyncSettings(state: AppState, model: MoneyViewModel) {
     var connecting by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     if (connecting && !state.syncEnabled) {
         BackHandler { connecting = false }
         Column {
             TextButton(onClick = { connecting = false }) { Text("Voltar à sincronização") }
-            SignIn(state, model::authenticate)
+            SignIn(state, model::authenticate, authenticateGoogle = model::authenticateGoogle)
         }
         return
     }
     LaunchedEffect(state.syncEnabled) { if (state.syncEnabled) connecting = false }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Sincronização e backup", style = MaterialTheme.typography.titleLarge)
-            Text("O banco principal fica neste aparelho. Apenas os dados recebidos pelo servidor entram no backup diário.")
-            Text(if (state.syncEnabled) "Conectado: ${state.session?.name} · ${state.baseUrl}" else "Perfil local · sincronização desconectada")
+            Text(if (state.syncEnabled) "Conectado · ${state.session?.name}" else "Desconectado · dados neste aparelho")
             Text("Pendentes: ${state.syncStatus.pending}")
-            Text("Última sincronização: ${state.syncStatus.lastSync ?: "ainda não realizada"}")
-            Text("Último backup no servidor: ${state.syncStatus.lastBackup ?: "sem confirmação"}")
-            if (state.syncStatus.failed) Text("Não foi possível sincronizar. Os dados estão salvos neste aparelho.", color = DtColors.Red)
+            Text("Última sincronização: ${syncDisplayDate(state.syncStatus.lastSync)}")
+            Text("Último backup: ${state.syncStatus.lastBackup ?: "não confirmado"}")
+            if (state.syncStatus.failed) Text("Falha ao sincronizar. Dados salvos no aparelho.", color = DtColors.Red)
             if (state.syncEnabled) {
                 DtButton(onClick = model::syncNow, enabled = !state.busy) { Text("Sincronizar agora") }
-                TextButton(onClick = model::previewLegacy, enabled = !state.busy) { Text("Prévia do histórico da API anterior") }
-                TextButton(onClick = model::signOut, enabled = !state.busy) { Text("Desconectar e manter dados locais") }
+                TextButton(onClick = { showDetails = true }) { Text("Mais opções") }
             } else {
-                DtButton(onClick = { connecting = true }, enabled = !state.busy) { Text("Conectar conta e ativar sincronização") }
-                Text("Reconectar à mesma conta preserva este perfil. Outra conta usa um perfil separado.")
+                DtButton(onClick = { connecting = true }, enabled = !state.busy) { Text("Conectar conta") }
+            }
             }
         }
         items(state.syncStatus.conflicts, key = { it.rowId }) { conflict ->
@@ -141,6 +144,16 @@ internal fun SyncSettings(state: AppState, model: MoneyViewModel) {
             }
         }
     }
+    if (showDetails && state.syncEnabled) {
+        DtSheet("Mais opções", onClose = { showDetails = false }, closeEnabled = !state.busy) {
+            Text("Servidor: ${state.baseUrl}", style = MaterialTheme.typography.bodySmall, color = DtColors.Muted)
+            TextButton(onClick = { showDetails = false; model.previewLegacy() }, enabled = !state.busy) {
+                Text("Importar histórico anterior")
+            }
+            TextButton(onClick = { showDetails = false; model.signOut() }, enabled = !state.busy) { Text("Desconectar") }
+            Text("Seus dados continuam neste aparelho.", style = MaterialTheme.typography.bodySmall, color = DtColors.Muted)
+        }
+    }
     state.legacyPreview?.let { preview ->
         AlertDialog(onDismissRequest = model::dismissPreviews, title = { Text("Importar histórico anterior") },
             text = {
@@ -153,3 +166,8 @@ internal fun SyncSettings(state: AppState, model: MoneyViewModel) {
             dismissButton = { TextButton(onClick = model::dismissPreviews) { Text("Cancelar") } })
     }
 }
+
+private fun syncDisplayDate(value: String?): String = value?.let {
+    runCatching { DateTimeFormatter.ofPattern("dd/MM/yyyy 'às' HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(it)) }
+        .getOrDefault(it)
+} ?: "ainda não realizada"
