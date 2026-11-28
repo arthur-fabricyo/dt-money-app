@@ -4,7 +4,10 @@ import java.io.IOException
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -35,7 +38,8 @@ internal data class Transaction(
     val occurredAt: String? = null,
     val pending: Boolean = false,
     val syncRejected: Boolean = false,
-    val categoryColor: String = "#7C7C8A"
+    val categoryColor: String = "#7C7C8A",
+    val categorySource: CategorySource? = null
 )
 internal data class Filters(
     val search: String = "",
@@ -43,6 +47,10 @@ internal data class Filters(
     val categoryIds: Set<Int> = emptySet(),
     val from: String? = null,
     val to: String? = null
+)
+internal fun defaultFilters(today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()) = Filters(
+    from = today.minusDays(29).atStartOfDay(zone).toInstant().toString(),
+    to = today.plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1).toString()
 )
 internal data class TransactionPage(
     val items: List<Transaction>,
@@ -55,7 +63,8 @@ internal data class TransactionPage(
     val foundImportIds: Set<String> = emptySet(),
     val probedImportIds: Set<String> = emptySet(),
     val unsentAtSnapshot: Set<String> = emptySet(),
-    val partial: Boolean = false
+    val partial: Boolean = false,
+    val dashboard: DashboardData = DashboardData()
 )
 
 internal class ApiError(val status: Int) : IOException("HTTP $status")
@@ -68,6 +77,12 @@ internal class MoneyApi(baseUrl: String, private val token: String? = null) {
         if (name != null) body.put("name", name)
         val path = if (name == null) "auth/login" else "auth/register"
         val result = JSONObject(request(path, "POST", body))
+        val user = result.getJSONObject("user")
+        return Session(user.getLong("id"), user.getString("name"), result.getString("token"))
+    }
+
+    suspend fun authenticateGoogle(idToken: String): Session {
+        val result = JSONObject(request("auth/google", "POST", JSONObject().put("idToken", idToken)))
         val user = result.getJSONObject("user")
         return Session(user.getLong("id"), user.getString("name"), result.getString("token"))
     }
@@ -210,6 +225,9 @@ internal class MoneyApi(baseUrl: String, private val token: String? = null) {
     companion object {
         private val jsonType = "application/json".toMediaType()
         private val client = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .build()

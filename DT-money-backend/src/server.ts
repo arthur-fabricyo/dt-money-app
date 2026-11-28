@@ -33,7 +33,7 @@ export async function createApp(env: NodeJS.ProcessEnv = process.env) {
     const client = createClient({ url: url || localSyncUrl!, authToken: token });
     app.addHook("onClose", async () => client.close());
     try {
-      const authenticate = await registerHostedAuth(app, client, secret);
+      const authenticate = await registerHostedAuth(app, client, secret, { googleClientId: env.GOOGLE_CLIENT_ID?.trim() });
       const store = createSyncStore(client);
       await store.initialize();
       registerSyncRoutes(app, { store, authenticate });
