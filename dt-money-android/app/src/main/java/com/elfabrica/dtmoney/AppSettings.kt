@@ -67,12 +67,12 @@ internal class AppSettings(context: Context) {
         Session(json.getLong("id"), json.getString("name"), json.getString("token"))
     }.getOrElse { signOut(); null }
 
-    fun saveSession(url: String, session: Session) = synchronized(lock) {
+    fun saveSession(url: String, session: Session, forcedScope: String? = null) = synchronized(lock) {
         val binding = "${session.userId}@$url"
         val current = activeScope
         val previousBinding = current?.let { prefs.getString("binding:$it", null) }
             ?: current?.takeUnless { it.startsWith("local:") || it == LOCAL_SCOPE }
-        val selected = prefs.getString("profile:$binding", null)
+        val selected = forcedScope ?: prefs.getString("profile:$binding", null)
             ?: if (current == null || (previousBinding != null && previousBinding != binding)) binding else current
         val json = JSONObject().put("id", session.userId).put("name", session.name).put("token", session.token)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
