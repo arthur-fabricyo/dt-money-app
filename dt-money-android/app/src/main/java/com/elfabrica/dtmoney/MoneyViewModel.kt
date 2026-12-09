@@ -21,7 +21,7 @@ internal data class AppState(
     val busy: Boolean = false,
     val message: String? = null,
     val categories: List<Category> = emptyList(),
-    val filters: Filters = Filters(),
+    val filters: Filters = defaultFilters(),
     val transactions: TransactionPage? = null,
     val drafts: List<PurchaseDraft> = emptyList(),
     val bankReviews: List<BankReview> = emptyList(),
@@ -67,6 +67,27 @@ internal class MoneyViewModel(application: Application) : AndroidViewModel(appli
         pages = 1
         mutableState.value = AppState(baseUrl, session, busy = true)
         BankImportWorker.schedule(context, settings.scope(session))
+        loadDrafts(session)
+        loadDashboard(session, 1)
+    }
+
+    fun authenticateGoogle(address: String, idToken: String) = perform {
+        val url = address.trim().toHttpUrlOrNull()
+        if (url == null || !url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.query != null || url.fragment != null) {
+            message("Informe uma URL HTTPS para entrar com o Google.")
+            return@perform
+        }
+        val baseUrl = url.toString().trimEnd('/')
+        val session = MoneyApi(baseUrl).authenticateGoogle(idToken)
+        val oldScope = settings.activeScope
+        val newScope = "${session.userId}@$baseUrl"
+        if (oldScope != null && oldScope != newScope) {
+            withContext(Dispatchers.IO) { store.ledger.copyToNewScope(oldScope, newScope) }
+        }
+        settings.saveSession(baseUrl, session, forcedScope = newScope)
+        pages = 1
+        mutableState.value = AppState(baseUrl, session, busy = true)
         loadDrafts(session)
         loadDashboard(session, 1)
     }

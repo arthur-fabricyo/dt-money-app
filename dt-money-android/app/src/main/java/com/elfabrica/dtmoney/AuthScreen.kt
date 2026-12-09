@@ -1,6 +1,12 @@
 package com.elfabrica.dtmoney
 
 import androidx.activity.compose.BackHandler
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.CustomCredential
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,9 +55,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun SignIn(state: AppState, authenticate: (String, String, String, String?) -> Unit, useLocal: (() -> Unit)? = null) {
+internal fun SignIn(state: AppState, authenticate: (String, String, String, String?) -> Unit, useLocal: (() -> Unit)? = null,
+                    authenticateGoogle: (String, String) -> Unit) {
     var registering by rememberSaveable { mutableStateOf(false) }
-    var url by rememberSaveable(state.baseUrl) { mutableStateOf(state.baseUrl) }
+    var url by rememberSaveable(state.baseUrl) {
+        mutableStateOf(state.baseUrl.takeIf { it.startsWith("https://") } ?: "https://dt-money-sync.onrender.com")
+    }
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -59,6 +68,8 @@ internal fun SignIn(state: AppState, authenticate: (String, String, String, Stri
     val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var googleError by remember { mutableStateOf<String?>(null) }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val passwordsDiffer = confirmation.isNotEmpty() && confirmation != password
     val mismatchMessage = "As senhas não coincidem."
@@ -145,6 +156,24 @@ internal fun SignIn(state: AppState, authenticate: (String, String, String, Stri
                 )
             }
             Spacer(Modifier.height(32.dp))
+            DtButton(onClick = {
+                googleError = null
+                scope.launch {
+                    try {
+                        val option = GetSignInWithGoogleOption.Builder("540205016416-b5u2c0maom0fa63tgghfpboq6f2qn650.apps.googleusercontent.com").build()
+                        val result = CredentialManager.create(context).getCredential(context, GetCredentialRequest.Builder().addCredentialOption(option).build())
+                        val credential = result.credential as? CustomCredential
+                        if (credential?.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                            authenticateGoogle(url, GoogleIdTokenCredential.createFrom(credential.data).idToken)
+                        } else googleError = "Não foi possível obter a conta Google."
+                    } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+                    catch (_: Exception) { googleError = "Não foi possível entrar com o Google. Tente novamente." }
+                }
+            }, modifier = Modifier.fillMaxWidth(), enabled = !state.busy && url.isNotBlank(), outlined = true) {
+                Text("Entrar com Google")
+            }
+            googleError?.let { Text(it, color = DtColors.Red) }
+            Spacer(Modifier.height(16.dp))
             Column(
                 modifier = Modifier.fillMaxWidth().heightIn(min = if (keyboardVisible) 0.dp else 250.dp),
                 verticalArrangement = Arrangement.SpaceBetween

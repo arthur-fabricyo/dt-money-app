@@ -14,6 +14,23 @@ internal class LedgerStore(private val store: ImportStore) {
         val revision: Long, val remote: JSONObject?, val conflict: Boolean
     )
 
+    // Copy the visible ledger to a fresh account without changing the old profile.
+    fun copyToNewScope(source: String, destination: String): Int = write {
+        if (source == destination) return@write 0
+        val sourceEntries = entries(this, source).filter { it.data != null }
+            .sortedBy { if (it.entity == "category") 0 else 1 }
+        val previous = entries(this, destination)
+        if (previous.isNotEmpty()) {
+            val sameCopy = previous.size == sourceEntries.size && sourceEntries.all { original ->
+                previous.any { it.entity == original.entity && it.id == original.id && same(it.data, original.data) }
+            }
+            check(sameCopy) { "O perfil de destino já contém dados diferentes." }
+            return@write 0
+        }
+        sourceEntries.forEach { updateLocal(this, destination, it.entity, it.id, it.data) }
+        sourceEntries.size
+    }
+
     fun categories(scope: String): List<Category> = categories(store.readableDatabase, scope)
 
     private fun categories(db: SQLiteDatabase, scope: String): List<Category> =
@@ -59,15 +76,26 @@ internal class LedgerStore(private val store: ImportStore) {
         val db = store.readableDatabase
         val catalog = categories(db, scope).associateBy { it.id.toLong() }
         val stableCategories = entries(db, scope, "entity = 'category'").associate { it.id to it.row }
+        val categorySources = db.rawQuery(
+            "SELECT id, category_id, category_source FROM bank_movement WHERE scope = ? AND deleted = 0", arrayOf(scope)
+        ).use { cursor -> buildMap {
+            while (cursor.moveToNext()) {
+                val source = runCatching { CategorySource.valueOf(cursor.getString(2)) }.getOrNull()
+                if (!cursor.isNull(1) && source != null) put(cursor.getString(0), cursor.getInt(1) to source)
+            }
+        } }
         val waiting = db.rawQuery("SELECT DISTINCT entity_id FROM ledger_outbox WHERE scope = ? AND entity = 'transaction'",
             arrayOf(scope)).use { buildSet { while (it.moveToNext()) add(it.getString(0)) } }
         val rows = entries(db, scope, "entity = 'transaction'").mapNotNull { item ->
             val data = item.data ?: return@mapNotNull null
             val cat = stableCategories[data.getString("categoryId")]?.let(catalog::get) ?: catalog.getValue(FALLBACK_ROW.toLong())
             val instant = data.getString("occurredAt")
+            val importId = data.optString("importId").takeIf(String::isNotBlank)
+            val source = categorySources[importId]?.takeIf { it.first == cat.id }?.second
             Transaction(item.row, TransactionInput(data.getString("description"), data.getLong("cents"), cat.id,
-                data.getInt("typeId")), cat.name, instant, data.optString("importId").takeIf(String::isNotBlank),
-                instant, pending = item.id in waiting, syncRejected = item.conflict, categoryColor = cat.color)
+                data.getInt("typeId")), cat.name, instant, importId,
+                instant, pending = item.id in waiting, syncRejected = item.conflict, categoryColor = cat.color,
+                categorySource = source)
         }.filter { it.matches(filters) }.sortedWith(
             compareByDescending<Transaction> { Instant.parse(it.createdAt) }.thenByDescending { it.id }
         )
@@ -75,7 +103,7 @@ internal class LedgerStore(private val store: ImportStore) {
         val revenue = income.sumOf { it.input.cents }
         val expense = expenses.sumOf { it.input.cents }
         return TransactionPage(rows.take(pages * PAGE_SIZE), pages, (rows.size + PAGE_SIZE - 1) / PAGE_SIZE,
-            revenue, expense, revenue - expense)
+            revenue, expense, revenue - expense, dashboard = dashboardData(rows))
     }
 
     fun save(
